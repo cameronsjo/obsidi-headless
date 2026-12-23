@@ -76,6 +76,7 @@ docker run -d \
 | `OBSIDI_STALL_SECONDS` | `900` | Seconds of silence from `ob sync` before the watchdog kills it and the container exits non-zero (a restart policy such as `unless-stopped` then restarts it). Must be a positive integer; anything else falls back to `900` with a log line. A healthy sync prints at least every 30s. |
 | `OBSIDI_STARTUP_GRACE` | `1800` | Seconds after container start during which the watchdog never fires, so a quiet first full sync is not killed. |
 | `OBSIDI_KILL_GRACE` | `30` | Seconds the watchdog waits after SIGTERM before sending SIGKILL to a hung `ob sync`. |
+| `ALLOW_FILTER_CHANGE` | unset | `1` starts in `bidirectional` mode even though the sync filter was widened, or could not be read. Those files can then be deleted from the remote vault: read [Changing Sync Filters](#changing-sync-filters) first, and unset it afterwards. |
 
 ### Volumes
 
@@ -90,6 +91,48 @@ Mount `/run/obsidi` as a `tmpfs` (it holds only ephemeral state), or as a named 
 tmpfs:
   - /run/obsidi:uid=99,gid=100,mode=755
 ```
+
+### Changing Sync Filters
+
+**Adding a value to `ob sync-config --file-types` or `--configs` on a client that has already synced can delete every file of that kind from the remote vault, and so from every device.** `ob` tracks the remote files its filter excludes. Once they are allowed, it takes "known remote, absent locally" for a local deletion. Removing a folder from `--excluded-folders` has the same effect.
+
+`obsidian-headless` 0.0.13 and later avoid this when that same version's `sync-config` makes the change. This image installs 0.0.8 by default, which does not. A change saved by an older version still deletes after an upgrade, so use the steps below whatever the version.
+
+The container records the file types and configs it last started with, next to `ob`'s own state in `/config`. If either has grown, a `bidirectional` start is refused with a fatal log and exit code 78. The first start with no record accepts the current filter as safe. So do not widen the filter in the same step as upgrading to an image with this check, and if you widened it in `pull-only` before that upgrade, run `mirror-remote` before you return to `bidirectional`. **`--excluded-folders` is not checked.**
+
+To widen a filter safely, `--excluded-folders` included:
+
+1. Wait for `Fully synced` in the log. Stop editing files in `/vault` until step 4 is done: `mirror-remote` removes or reverts local changes that are not uploaded yet.
+2. Set the new filter together with `mirror-remote`, then restart:
+
+   ```bash
+   docker exec -u 99:100 obsidian-sync ob sync-config --path /vault \
+     --mode mirror-remote --file-types image,audio,video,pdf,unsupported
+   docker restart obsidian-sync
+   ```
+
+3. Wait for `Fully synced` again. The files are downloaded, and the new filter is recorded.
+4. Switch back, then restart:
+
+   ```bash
+   docker exec -u 99:100 obsidian-sync ob sync-config --path /vault --mode bidirectional
+   docker restart obsidian-sync
+   ```
+
+If the container is already refusing to start, stop it, put the old filter back in a one-off container, start it, and follow the steps above. Going straight to `mirror-remote` would lose local changes that are not uploaded yet.
+
+```bash
+# --file-types / --configs take the full old list, not only the difference
+docker run --rm --entrypoint su-exec \
+  -v obsidian-config:/config -v /path/to/vault:/vault \
+  ghcr.io/cameronsjo/obsidi-headless:latest \
+  99:100 ob sync-config --path /vault --file-types image,audio,video,pdf
+```
+
+Two shortcuts that look safe are not:
+
+- **`pull-only` instead of `mirror-remote`.** With 0.0.8 it does not download the files, and switching back to `bidirectional` deletes them from the remote vault.
+- **`ob sync-setup` again into an empty path.** It keeps the old state in `/config`, so every file missing from the new path is deleted from the remote vault. Run `ob sync-unlink --path /vault` first, which removes that state.
 
 ### Runtime State (`/run/obsidi`)
 

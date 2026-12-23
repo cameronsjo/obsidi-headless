@@ -56,7 +56,7 @@ find "$OBSIDI_VAULT" "$OBSIDI_CONFIG" \( ! -user 99 -o ! -group 100 \) \
 # ---------------------------------------------------------------------------
 # ob sync-status exits 0 when configured, 3 when unconfigured.
 # Run as the unprivileged user so it reads from the right $HOME (/config).
-if ! su-exec 99:100 ob sync-status --path "$OBSIDI_VAULT" >/dev/null 2>&1; then
+if ! SYNC_STATUS=$(su-exec 99:100 ob sync-status --path "$OBSIDI_VAULT" 2>/dev/null); then
     log fatal "No sync configuration found for $OBSIDI_VAULT. Run 'ob sync-setup --path /vault' inside the container (see README First-Run Setup)."
     touch "$OBSIDI_RUN/unconfigured"
     # Rate-limit the crashloop so logs stay readable; exit 78 = EX_CONFIG
@@ -65,6 +65,91 @@ if ! su-exec 99:100 ob sync-status --path "$OBSIDI_VAULT" >/dev/null 2>&1; then
 fi
 
 log info "Sync configuration verified for $OBSIDI_VAULT"
+
+# ---------------------------------------------------------------------------
+# Preflight: refuse a widened sync filter in bidirectional mode
+#
+# `ob` tracks the remote files its --file-types / --configs filter excludes.
+# Once the filter allows them, `ob` can read "known remote, absent locally" as a
+# local deletion and delete them from the remote vault, and so from every
+# device. mirror-remote downloads such files instead. pull-only pushes nothing,
+# but may leave them missing, so it does not make a later bidirectional start
+# safe.
+#
+# The record holds the filter entries known to be safe, one per line. It lives
+# in ob's own state directory for this vault, so `ob sync-unlink`, which drops
+# the remote-file state, drops the record too. uid 99 owns that directory, so
+# uid 99 does the reading and writing: root would follow a planted symlink.
+# ---------------------------------------------------------------------------
+status_field() { printf '%s\n' "$SYNC_STATUS" | sed -n "s/^ *$1: //p"; }
+refuse_filters() {
+    log fatal "$1"
+    # Rate-limited like the unconfigured case; exit 78 = EX_CONFIG
+    sleep 30
+    exit 78
+}
+save_filters() {
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    su-exec 99:100 sh -c 'mkdir -p "$1" && printf "%s\n" "$2" > "$1/obsidi-filters.tmp" \
+        && mv -f "$1/obsidi-filters.tmp" "$1/obsidi-filters"' sh "$STATE_DIR" "$1" \
+        || log warn "Could not record the sync filters in $STATE_DIR"
+}
+
+SYNC_MODE=$(status_field 'Sync mode')
+FILE_TYPES=$(status_field 'File types')
+CONFIGS=$(status_field 'Configs')
+VAULT_ID=$(status_field Vault | sed -n 's/^.*(\([A-Za-z0-9_-]*\))$/\1/p')
+# Set only while a mirror-remote run has yet to download a widened filter's files.
+FILTERS_AFTER_SYNC=""
+
+if [ -n "$FILE_TYPES" ] && [ -n "$CONFIGS" ] && [ -n "$VAULT_ID" ]; then
+    STATE_DIR="${XDG_CONFIG_HOME:-$OBSIDI_CONFIG/.config}/obsidian-headless/sync/$VAULT_ID"
+    case "$CONFIGS" in none*) CONFIGS="" ;; esac
+    FILTERS=$({
+        printf '%s\n' "$FILE_TYPES" | tr -d ' ' | tr ',' '\n' | sed 's/^/file-type /'
+        [ -z "$CONFIGS" ] || printf '%s\n' "$CONFIGS" | tr -d ' ' | tr ',' '\n' | sed 's/^/config /'
+    })
+    if RECORDED=$(su-exec 99:100 cat "$STATE_DIR/obsidi-filters" 2>/dev/null); then
+        NL='
+'
+        ADDED=""; KEPT=""
+        while IFS= read -r entry; do
+            case "$NL$RECORDED$NL" in
+                *"$NL$entry$NL"*) KEPT="${KEPT:+$KEPT$NL}$entry" ;;
+                *) ADDED="${ADDED:+$ADDED, }$entry" ;;
+            esac
+        done <<EOF
+$FILTERS
+EOF
+        if [ -z "$ADDED" ]; then
+            save_filters "$FILTERS"
+        else
+            case "$SYNC_MODE" in
+                mirror-remote)
+                    log info "Sync filter widened ($ADDED); mirror-remote downloads those files, and the new filter is recorded at the first Fully synced"
+                    save_filters "$KEPT"
+                    FILTERS_AFTER_SYNC="$FILTERS" ;;
+                pull-only)
+                    log warn "Sync filter widened ($ADDED) in pull-only mode, which may not download files ob already tracks; a bidirectional start stays refused until a mirror-remote run completes (see README Changing Sync Filters)"
+                    save_filters "$KEPT" ;;
+                *)
+                    if [ "${ALLOW_FILTER_CHANGE:-}" = 1 ]; then
+                        log warn "Sync filter widened ($ADDED); starting because ALLOW_FILTER_CHANGE=1"
+                        save_filters "$FILTERS"
+                    else
+                        refuse_filters "Sync filter widened ($ADDED) in $SYNC_MODE mode. Starting could delete those files from the remote vault and every device. Undo the change with 'ob sync-config' and start again, then follow README Changing Sync Filters. ALLOW_FILTER_CHANGE=1 starts anyway."
+                    fi ;;
+            esac
+        fi
+    else
+        log info "No recorded sync filter for this vault; recording the current one"
+        save_filters "$FILTERS"
+    fi
+elif [ "${ALLOW_FILTER_CHANGE:-}" = 1 ]; then
+    log warn "Could not read the sync filters from 'ob sync-status'; starting because ALLOW_FILTER_CHANGE=1"
+else
+    refuse_filters "Could not read the sync filters from 'ob sync-status', so a widened filter would go unnoticed and could delete remote files. ALLOW_FILTER_CHANGE=1 starts anyway."
+fi
 
 # ---------------------------------------------------------------------------
 # Heartbeat supervisor
@@ -163,7 +248,12 @@ CR=$(printf '\r')
         printf '%s\n' "$line"
         touch "$HEARTBEAT"
         case "${line%"$CR"}" in
-            'Fully synced') touch "$SYNCED" ;;
+            'Fully synced')
+                touch "$SYNCED"
+                if [ -n "$FILTERS_AFTER_SYNC" ]; then
+                    save_filters "$FILTERS_AFTER_SYNC"
+                    FILTERS_AFTER_SYNC=""
+                fi ;;
         esac
     done < "$SYNC_PIPE"
 ) &
