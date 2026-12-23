@@ -3,6 +3,8 @@
 # for su-exec, tini, chown) in a temp dir. No root, Docker, or network needed.
 #   sh tests/stall-watchdog.sh
 set -u
+# The entrypoint records sync filters under it: keep the developer's own out of this.
+unset XDG_CONFIG_HOME
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TMP=$(mktemp -d)
@@ -186,7 +188,6 @@ filter_case() {
     if [ "$got" = refused ]; then kill -KILL "$PID" 2>/dev/null; else kill -TERM "$PID" 2>/dev/null; fi
     wait "$PID" 2>/dev/null
 }
-unset XDG_CONFIG_HOME
 FCONF="$TMP/filter1"; mkdir "$FCONF"
 filter_case "first start" bidirectional "image, pdf" "" starts
 filter_case "unchanged, reordered" bidirectional "pdf, image" "" starts
