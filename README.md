@@ -98,7 +98,7 @@ tmpfs:
 
 `obsidian-headless` 0.0.13 and later avoid this when that same version's `sync-config` makes the change. This image installs 0.0.8 by default, which does not. A change saved by an older version still deletes after an upgrade, so use the steps below whatever the version.
 
-The container records the file types and configs it last started with, next to `ob`'s own state in `/config`. If either has grown, a `bidirectional` start is refused with a fatal log and exit code 78. The first start with no record accepts the current filter as safe. So do not widen the filter in the same step as upgrading to an image with this check, and if you widened it in `pull-only` before that upgrade, run `mirror-remote` before you return to `bidirectional`. **`--excluded-folders` is not checked.**
+The container records the file types and configs it last started with, next to `ob`'s own state in `/config`. If either has grown, a `bidirectional` start is refused with a fatal log and exit code 78. The first start with no record accepts the current filter as safe. So do not widen the filter in the same step as upgrading to an image with this check, and if you widened it in `pull-only` before that upgrade, follow all the steps below before you return to `bidirectional`. **`--excluded-folders` is not checked.**
 
 To widen a filter safely, `--excluded-folders` included:
 
