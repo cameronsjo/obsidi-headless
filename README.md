@@ -74,7 +74,7 @@ docker run -d \
 |----------|---------|-------------|
 | `TZ` | `UTC` | Container timezone |
 | `OBSIDI_STALL_SECONDS` | `900` | Seconds of silence from `ob sync` before the watchdog kills it and the container exits non-zero (a restart policy such as `unless-stopped` then restarts it). Must be a positive integer; anything else falls back to `900` with a log line. A healthy sync prints at least every 30s. |
-| `OBSIDI_STARTUP_GRACE` | `1800` | Seconds after container start during which the watchdog never fires, so a quiet first full sync is not killed. |
+| `OBSIDI_STARTUP_GRACE` | `1800` | Seconds after container start during which the watchdog does not fire, so a quiet first full sync is not killed. The exception is silence since `Connecting...`: that is a hung connect, not a sync, so `OBSIDI_STALL_SECONDS` applies to it from the start. |
 | `OBSIDI_KILL_GRACE` | `30` | Seconds the watchdog waits after SIGTERM before sending SIGKILL to a hung `ob sync`. |
 | `ALLOW_FILTER_CHANGE` | unset | `1` starts in `bidirectional` mode even though the sync filter was widened, or could not be read. Those files can then be deleted from the remote vault: read [Changing Sync Filters](#changing-sync-filters) first, and unset it afterwards. |
 
@@ -148,6 +148,7 @@ The container writes liveness state to `/run/obsidi/`. The directory is root-own
 | `/run/obsidi/heartbeat` | Touched only on stdout lines from `ob sync`; the poller never touches it. The stall watchdog reads its age. The HEALTHCHECK requires mtime ≤ 5 min old. |
 | `/run/obsidi/heartbeat.json` | JSON snapshot: `{"ts":"...", "state":"syncing", "remote_vault":"..."}`. Updated every 60s by a background `ob sync-status` call. |
 | `/run/obsidi/synced` | Touched only when `ob sync` prints the exact line `Fully synced` (every 30 s when idle, and after each batch). Removed at start. Its age answers "when did this server last finish a sync"; the heartbeat cannot, because a `Connecting...` / `Disconnected` loop also prints. Mode 0644, so a monitor running as another uid can read it. |
+| `/run/obsidi/connecting` | Present while the last line from `ob sync` is `Connecting...`. The stall watchdog reads it to act on a hung connect inside the startup grace. Removed at start. |
 | `/run/obsidi/unconfigured` | Sentinel created when `/vault` has no sync configuration. Presence makes the HEALTHCHECK report `unhealthy` immediately. Removed at start, and re-created while the vault is still unconfigured. |
 
 External monitors (Gatus, etc.) can check `docker inspect --format '{{.State.Health.Status}}'` or read `heartbeat.json` via a sidecar.
