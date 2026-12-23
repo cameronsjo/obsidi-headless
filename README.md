@@ -102,7 +102,10 @@ The container records the file types and configs it last started with, next to `
 
 To widen a filter safely, `--excluded-folders` included:
 
-1. Wait for `Fully synced` in the log. Stop editing files in `/vault` until step 4 is done: `mirror-remote` removes or reverts local changes that are not uploaded yet.
+1. Wait for `Fully synced` in the log, then protect local files. **`mirror-remote` permanently deletes every local file that the new filter allows and the remote vault lacks, however old it is.** It also overwrites local files that differ from the remote.
+   - Copy the vault somewhere outside `/vault`.
+   - Move every local file of the newly allowed type, config or folder out of `/vault`. The old filter never uploaded them, so `Fully synced` does not cover them.
+   - Stop editing files in `/vault` until step 4 is done.
 2. Set the new filter together with `mirror-remote`, then restart:
 
    ```bash
@@ -119,7 +122,9 @@ To widen a filter safely, `--excluded-folders` included:
    docker restart obsidian-sync
    ```
 
-If the container is already refusing to start, stop it, put the old filter back in a one-off container, start it, and follow the steps above. Going straight to `mirror-remote` would lose local changes that are not uploaded yet.
+5. Wait for `Fully synced`, then put back the files you moved out in step 1. They upload as new files. If the vault now has a file at the same path, compare the two first.
+
+If the container is already refusing to start, stop it, put the old filter back in a one-off container, start it, and follow the steps above. Going straight to `mirror-remote` would lose local files and changes that are not uploaded yet.
 
 ```bash
 # --file-types / --configs take the full old list, not only the difference
