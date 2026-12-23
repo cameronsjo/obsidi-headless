@@ -27,7 +27,8 @@ SYNCED="$OBSIDI_RUN/synced"
 # cannot redirect a write. -r, so a directory left at one of these names is
 # removed too instead of failing the start under `set -e`.
 rm -rf "$SYNCED" "$OBSIDI_RUN/unconfigured" "$OBSIDI_RUN/heartbeat" \
-    "$OBSIDI_RUN/heartbeat.json" "$OBSIDI_RUN/stalled" "$OBSIDI_RUN/sync.pipe"
+    "$OBSIDI_RUN/heartbeat.json" "$OBSIDI_RUN/stalled" "$OBSIDI_RUN/sync.pipe" \
+    "$OBSIDI_RUN/connecting"
 
 log() {
     # Structured JSON log to stdout so Docker log drivers capture it cleanly
@@ -83,6 +84,8 @@ log info "Sync configuration verified for $OBSIDI_VAULT"
 #   4. A stall watchdog checks the heartbeat age every 60s. Past
 #      OBSIDI_STALL_SECONDS (default 900) it kills the sync process, the
 #      script exits non-zero, and the restart policy brings the container back.
+#      It holds fire during OBSIDI_STARTUP_GRACE, except while the last line is
+#      `Connecting...`: a quiet first sync has already connected.
 #
 # A healthy ob sync --continuous prints a line at least every 30s, so silence
 # means a stall. The HEALTHCHECK (300s) reports unhealthy in the window before
@@ -92,6 +95,7 @@ log info "Sync configuration verified for $OBSIDI_VAULT"
 HEARTBEAT="$OBSIDI_RUN/heartbeat"
 HEARTBEAT_JSON="$OBSIDI_RUN/heartbeat.json"
 STALLED="$OBSIDI_RUN/stalled"
+CONNECTING="$OBSIDI_RUN/connecting"
 
 # Positive-integer env knob with a logged fallback.
 positive_int() {
@@ -155,6 +159,10 @@ chown 99:100 "$SYNC_PIPE"
 # alone cannot tell syncing from a `Connecting...` / `Disconnected` loop, which
 # prints just as often. An exact match, not a substring, so a file named
 # `Fully synced.md` in an upload line cannot stamp it.
+# $CONNECTING exists while the last line is `Connecting...`. `ob` always prints
+# another line when that connect succeeds or fails, so silence there is a hang.
+# The heartbeat is stamped before the marker changes; the watchdog reads them in
+# the opposite order, so it never pairs a new marker with an old heartbeat.
 # `stdbuf -oL` is not available on Alpine/busybox; we rely on the fact that
 # ob sync --continuous writes line-buffered output to a tty-ish pipe.
 CR=$(printf '\r')
@@ -164,6 +172,10 @@ CR=$(printf '\r')
         touch "$HEARTBEAT"
         case "${line%"$CR"}" in
             'Fully synced') touch "$SYNCED" ;;
+        esac
+        case "${line%"$CR"}" in
+            'Connecting...') touch "$CONNECTING" ;;
+            *) if [ -f "$CONNECTING" ]; then rm -f "$CONNECTING"; fi ;;
         esac
     done < "$SYNC_PIPE"
 ) &
@@ -178,18 +190,22 @@ su-exec 99:100 tini -- sh -c 'exec ob sync --continuous --path "$1" > '"$SYNC_PI
 SYNC_PID=$!
 
 # Stall watchdog: stop the sync process when the reader has not stamped the
-# heartbeat for STALL_SECONDS. It never acts before STARTUP_GRACE seconds after
-# start (a first full sync can be quiet). It sends SIGTERM, then SIGKILL after
-# KILL_GRACE seconds if the process is still alive.
+# heartbeat for STALL_SECONDS. Before STARTUP_GRACE seconds after start it acts
+# only on a hung connect ($CONNECTING), because a first full sync can be quiet.
+# It sends SIGTERM, then SIGKILL after KILL_GRACE seconds if the process is still
+# alive.
 file_mtime() {
     stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0
 }
 stall_watchdog() {
     while true; do
         sleep "$WATCHDOG_INTERVAL"
+        # Read the marker before the heartbeat (see the reader above).
+        if [ -f "$CONNECTING" ]; then connecting=1; else connecting=0; fi
         age=$(( $(date +%s) - $(file_mtime "$HEARTBEAT") ))
         up=$(( $(date +%s) - START_TS ))
-        if [ "$age" -gt "$STALL_SECONDS" ] && [ "$up" -gt "$STARTUP_GRACE" ]; then
+        if [ "$age" -gt "$STALL_SECONDS" ] \
+            && { [ "$up" -gt "$STARTUP_GRACE" ] || [ "$connecting" -eq 1 ]; }; then
             log fatal "obsidi: no output from ob sync for ${age}s (limit ${STALL_SECONDS}s); exiting so the container restarts"
             touch "$STALLED"
             kill "$SYNC_PID" 2>/dev/null || true

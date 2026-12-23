@@ -80,16 +80,42 @@ else
     else fail "no SIGKILL escalation (rc=$rc)"; fi
 fi
 
-# Case (b4): no kill inside the startup grace window even when silent.
-RUN="$TMP/grace.run"; LOG="$TMP/grace.log"
-FAKE_OB_MODE=hang OBSIDI_RUN="$RUN" OBSIDI_VAULT="$TMP/vault" OBSIDI_CONFIG="$TMP/config" \
-    OBSIDI_STALL_SECONDS=1 OBSIDI_STARTUP_GRACE=8 OBSIDI_WATCHDOG_INTERVAL=1 \
-    OBSIDI_POLL_INTERVAL=1 PATH="$TMP/bin:$PATH" sh "$ROOT/entrypoint.sh" > "$LOG" 2>&1 &
-PID=$!
-sleep 5
-if kill -0 "$PID" 2>/dev/null; then pass "watchdog holds fire inside startup grace"
-else fail "watchdog fired inside startup grace"; fi
-kill -TERM "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
+# grace_case <name> <mode>: a 1s stall limit inside a 60s startup grace.
+grace_case() {
+    RUN="$TMP/$1.run"; LOG="$TMP/$1.log"
+    FAKE_OB_MODE="$2" OBSIDI_RUN="$RUN" OBSIDI_VAULT="$TMP/vault" OBSIDI_CONFIG="$TMP/config" \
+        OBSIDI_STALL_SECONDS=1 OBSIDI_STARTUP_GRACE=60 OBSIDI_WATCHDOG_INTERVAL=1 \
+        OBSIDI_POLL_INTERVAL=1 OBSIDI_KILL_GRACE=2 PATH="$TMP/bin:$PATH" \
+        sh "$ROOT/entrypoint.sh" > "$LOG" 2>&1 &
+    PID=$!
+}
+
+# Case (b4): no kill inside the startup grace window when ob is silent after it
+# connected, or before it prints anything. The second case also starts with a
+# `connecting` marker from an earlier run, which must not count for this one.
+mkdir -p "$TMP/grace-silent.run"; touch "$TMP/grace-silent.run/connecting"
+for mode in quiet silent; do
+    grace_case "grace-$mode" "$mode"
+    sleep 5
+    if kill -0 "$PID" 2>/dev/null; then pass "watchdog holds fire inside startup grace ($mode)"
+    else fail "watchdog fired inside startup grace ($mode)"; fi
+    kill -TERM "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
+done
+
+# Case (b5): silence since `Connecting...` is a hung connect, not a quiet first
+# sync, so the stall limit applies inside the startup grace.
+grace_case grace-connect hang
+i=0
+while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 15 ]; do sleep 1; i=$((i + 1)); done
+if kill -0 "$PID" 2>/dev/null; then
+    fail "hung connect held for the whole startup grace"
+    kill -TERM "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
+else
+    wait "$PID"; rc=$?
+    if [ "$rc" -ne 0 ] && grep -q 'no output from ob sync' "$LOG"
+    then pass "hung connect stopped inside startup grace (rc=$rc) after ${i}s"
+    else fail "hung connect: rc=$rc (log: $(tail -c 300 "$LOG"))"; fi
+fi
 
 # Case (c): invalid OBSIDI_STALL_SECONDS falls back to 900 with a log line.
 start_case badenv chatty abc
