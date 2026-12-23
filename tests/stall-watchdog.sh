@@ -162,5 +162,59 @@ if [ ! -f "$RUN/unconfigured" ]; then pass "configured restart clears an old unc
 else fail "unconfigured marker survived a configured restart"; fi
 kill -TERM "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
 
+# A widened --file-types / --configs filter must not start in bidirectional mode:
+# ob would delete the newly allowed files from the remote vault.
+# filter_case <name> <mode> <types> <configs> <expect: starts|refused> [fake-ob mode]
+# FCONF is the /config of one client, kept across its restarts.
+filter_case() {
+    RUN="$TMP/filter.run"; LOG="$TMP/filter.log"
+    FAKE_OB_MODE="${6:-connecting}" FAKE_OB_SYNC_MODE="$2" FAKE_OB_TYPES="$3" FAKE_OB_CONFIGS="$4" \
+        OBSIDI_RUN="$RUN" OBSIDI_VAULT="$TMP/vault" OBSIDI_CONFIG="$FCONF" \
+        PATH="$TMP/bin:$PATH" sh "$ROOT/entrypoint.sh" > "$LOG" 2>&1 &
+    PID=$!
+    # Poll for the outcome; a synced run also needs its `Fully synced` handled.
+    want='^Connecting|"level":"fatal"'
+    [ "${6:-}" = synced ] && want='^Fully synced'
+    i=0
+    while ! grep -qE "$want" "$LOG" && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+    [ "${6:-}" = synced ] && sleep 1
+    if grep -q '^Connecting' "$LOG"; then got=starts
+    elif grep -q '"level":"fatal"' "$LOG"; then got=refused
+    else got=neither; fi
+    if [ "$got" = "$5" ]; then pass "filter: $1 ($5)"
+    else fail "filter: $1: $got, expected $5 (log: $(tail -c 400 "$LOG"))"; fi
+    if [ "$got" = refused ]; then kill -KILL "$PID" 2>/dev/null; else kill -TERM "$PID" 2>/dev/null; fi
+    wait "$PID" 2>/dev/null
+}
+unset XDG_CONFIG_HOME
+FCONF="$TMP/filter1"; mkdir "$FCONF"
+filter_case "first start" bidirectional "image, pdf" "" starts
+filter_case "unchanged, reordered" bidirectional "pdf, image" "" starts
+filter_case "added file type" bidirectional "image, pdf, unsupported" "" refused
+filter_case "still refused on the next restart" bidirectional "image, pdf, unsupported" "" refused
+filter_case "added config" bidirectional "image, pdf" "app" refused
+filter_case "pull-only" pull-only "image, pdf, unsupported" "" starts
+# The override must not record a filter whose files were never downloaded.
+ALLOW_FILTER_CHANGE=1; export ALLOW_FILTER_CHANGE
+filter_case "pull-only with the override" pull-only "image, pdf, unsupported" "" starts
+unset ALLOW_FILTER_CHANGE
+filter_case "bidirectional after pull-only" bidirectional "image, pdf, unsupported" "" refused
+filter_case "mirror-remote, never synced" mirror-remote "image, pdf, unsupported" "" starts
+filter_case "bidirectional after an unfinished mirror" bidirectional "image, pdf, unsupported" "" refused
+filter_case "mirror-remote, synced" mirror-remote "image, pdf, unsupported" "" starts synced
+filter_case "bidirectional after a finished mirror" bidirectional "image, pdf, unsupported" "" starts
+filter_case "narrowed" bidirectional "image" "" starts
+filter_case "widened back" bidirectional "image, pdf" "" refused
+ALLOW_FILTER_CHANGE=1; export ALLOW_FILTER_CHANGE
+filter_case "override" bidirectional "image, pdf" "" starts
+unset ALLOW_FILTER_CHANGE
+filter_case "after the override" bidirectional "image, pdf" "" starts
+# `ob sync-unlink` removes the state directory, and the record with it.
+rm -rf "$FCONF/.config/obsidian-headless/sync/v1"
+filter_case "widened after sync-unlink" bidirectional "image, pdf, unsupported" "app" starts
+FAKE_OB_NO_FILTERS=1; export FAKE_OB_NO_FILTERS
+filter_case "unreadable filters" bidirectional "" "" refused
+unset FAKE_OB_NO_FILTERS
+
 [ "$FAILS" -eq 0 ] && echo "ALL PASS" || echo "$FAILS FAILED"
 [ "$FAILS" -eq 0 ]
