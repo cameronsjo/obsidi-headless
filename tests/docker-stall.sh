@@ -1,6 +1,6 @@
 #!/bin/sh
-# Real-container check of the stall watchdog: real su-exec + tini, fake `ob`
-# first on PATH, small limits. Needs a working docker daemon.
+# Real-container check of the stall watchdog and the HEALTHCHECK: real su-exec +
+# tini, fake `ob` first on PATH, small limits. Needs a working docker daemon.
 #   sh tests/docker-stall.sh
 set -u
 
@@ -91,7 +91,24 @@ else fail "run dir $rundir, pipe $pipe"; fi
 entry=$(docker exec "$NAME2" stat -c %u:%a /entrypoint.sh)
 if [ "$entry" = 0:755 ]; then pass "entrypoint is root-owned 0755"
 else fail "entrypoint is $entry"; fi
+
+# The HEALTHCHECK as shipped, run through `sh -c` the way docker runs it: healthy
+# next to a running sync, and unhealthy on a fresh heartbeat with no `ob` process.
+HEALTH=$(docker inspect -f '{{index .Config.Healthcheck.Test 1}}' "$IMG")
+docker exec "$NAME2" sh -c "$HEALTH"; rc=$?
+if [ "$rc" -eq 0 ]; then pass "health command exits 0 while ob sync runs"
+else fail "health command exits $rc while ob sync runs"; fi
 docker rm -f "$NAME2" >/dev/null 2>&1
+
+NAME3=obh-health-test
+docker rm -f "$NAME3" >/dev/null 2>&1
+docker run -d --name "$NAME3" --entrypoint sleep "$IMG" 300 >/dev/null \
+    || { echo "FAIL: docker run (health)"; exit 1; }
+docker exec "$NAME3" touch /run/obsidi/heartbeat || fail "could not write the heartbeat"
+docker exec "$NAME3" sh -c "$HEALTH"; rc=$?
+if [ "$rc" -eq 1 ]; then pass "health command exits 1 with no ob process and a fresh heartbeat"
+else fail "health command exits $rc with no ob process and a fresh heartbeat, expected 1"; fi
+docker rm -f "$NAME3" >/dev/null 2>&1
 
 [ "$FAILS" -eq 0 ] && echo "ALL PASS" || echo "$FAILS FAILED"
 [ "$FAILS" -eq 0 ]

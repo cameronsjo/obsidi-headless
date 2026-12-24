@@ -33,9 +33,11 @@ ENV TZ=UTC \
 
 VOLUME ["/vault", "/config"]
 
+# "[o]b", not "ob": docker runs this through `sh -c`, and a plain pattern would
+# match that shell's own command line.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
     CMD test ! -f /run/obsidi/unconfigured \
-     && pgrep -f "ob sync" >/dev/null 2>&1 \
+     && pgrep -f "[o]b sync" >/dev/null 2>&1 \
      && test "$(($(date +%s) - $(stat -c %Y /run/obsidi/heartbeat 2>/dev/null || echo 0)))" -lt 300 \
      || exit 1
 
