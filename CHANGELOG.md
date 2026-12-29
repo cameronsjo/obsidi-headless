@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.2.1](https://github.com/cameronsjo/obsidi-headless/compare/v2.2.0...v2.2.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* a hung connect is stopped inside the startup grace ([157a935](https://github.com/cameronsjo/obsidi-headless/commit/157a93515ce4c58703a5f23e64287e5a70800712))
+* a hung connect is stopped inside the startup grace ([ba9bfac](https://github.com/cameronsjo/obsidi-headless/commit/ba9bfacd9f6ebbb24e8d55a87e5111a7c31c283f)), closes [#14](https://github.com/cameronsjo/obsidi-headless/issues/14)
+* **docker:** healthcheck process test no longer matches its own shell ([e4754c3](https://github.com/cameronsjo/obsidi-headless/commit/e4754c37ae59fc30058b1b03fa03c3b189505ad9))
+* **docker:** healthcheck process test no longer matches its own shell ([13d1ef1](https://github.com/cameronsjo/obsidi-headless/commit/13d1ef1660a6a1ecc2b09c2ba646775cf0231f81)), closes [#18](https://github.com/cameronsjo/obsidi-headless/issues/18)
+* refuse a bidirectional start after the sync filter was widened ([5508518](https://github.com/cameronsjo/obsidi-headless/commit/55085184bb023d043f3298cc2647a8f2d90b183d))
+* refuse a bidirectional start after the sync filter was widened ([d3596db](https://github.com/cameronsjo/obsidi-headless/commit/d3596db4c86573cfb4928359a7e679873d7423bd))
+
 ## [2.2.0](https://github.com/cameronsjo/obsidi-headless/compare/v2.1.1...v2.2.0) (2026-11-15)
 
 
